@@ -1,0 +1,10 @@
+/build
+# Firebase / secrets
+google-services.json
+service-account*.json
+*.jks
+*.keystore
+keystore.properties
+
+*.apk
+*.aab
