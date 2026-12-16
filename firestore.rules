@@ -1,0 +1,159 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function myProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    // An administrator can switch an account off; it then loses access to its data immediately.
+    function isActive() {
+      return isSignedIn() && myProfile().get('disabled', false) == false;
+    }
+
+    function isAdmin() {
+      return isActive() && myProfile().role == 'ADMIN';
+    }
+
+    // Profiles. A user may create only their own profile, only as USER, and the identity fields
+    // must match the verified auth token (email / phone are null for guests and phone users).
+    // New accounts are always USER. The first admin is promoted by hand in the Firebase console;
+    // after that, admins promote others (rule below). No client can promote itself.
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(
+          ['uid', 'name', 'email', 'username', 'phoneNumber', 'authProvider', 'role', 'fcmToken', 'createdAt'])
+        && request.resource.data.uid == uid
+        && request.resource.data.role == 'USER'
+        // Admin screens read every profile, so a name of the wrong type must never get in.
+        && request.resource.data.name is string && request.resource.data.name.size() <= 100
+        && request.resource.data.email == request.auth.token.get('email', null)
+        && request.resource.data.phoneNumber == request.auth.token.get('phone_number', null)
+        && request.resource.data.authProvider == request.auth.token.firebase.sign_in_provider
+        && request.resource.data.createdAt == request.time
+        // A username on the profile must be claimed for this user in the same write.
+        && (request.resource.data.username == null
+          || getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.username)).data.uid == uid);
+
+      // Owners may only change their display name, their optional profile details and their FCM
+      // token. Role, email, username and the disabled flag are not theirs to change.
+      allow update: if isOwner(uid)
+        && resource.data.get('disabled', false) == false
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+          ['name', 'fcmToken', 'contactPhone', 'jobTitle', 'company', 'city', 'bio'])
+        && isText(request.resource.data, 'name', 100)
+        && isText(request.resource.data, 'contactPhone', 40)
+        && isText(request.resource.data, 'jobTitle', 80)
+        && isText(request.resource.data, 'company', 80)
+        && isText(request.resource.data, 'city', 80)
+        && isText(request.resource.data, 'bio', 300);
+
+      // Admins may change another user's role or disabled flag, and nothing else. They cannot
+      // change their own, so the last admin cannot lock everyone out.
+      allow update: if isAdmin()
+        && request.auth.uid != uid
+        && ((request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role'])
+            && request.resource.data.role in ['ADMIN', 'USER'])
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['disabled'])
+            && request.resource.data.disabled is bool));
+
+      allow delete: if false;
+    }
+
+    function isText(data, field, max) {
+      return data.get(field, '') is string && data.get(field, '').size() <= max;
+    }
+
+    function isValidContact(data, uid, contactId) {
+      return data.keys().hasOnly(
+          ['id', 'name', 'phoneNumber', 'normalizedPhone', 'email', 'source', 'ownerId', 'favorite', 'createdAt', 'updatedAt'])
+        && data.get('favorite', false) is bool
+        && data.id == contactId
+        && data.normalizedPhone == contactId
+        && data.ownerId == uid
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && data.phoneNumber is string && data.phoneNumber.size() > 0 && data.phoneNumber.size() <= 40
+        && (data.email == null || (data.email is string && data.email.size() <= 254))
+        && data.source in ['MANUAL', 'DEVICE']
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    // Contacts live under their owner. The document id is the normalized phone number, so a number
+    // can only exist once per user. Admins can read every user's contacts (for overviews) but never write.
+    match /users/{uid}/contacts/{contactId} {
+      allow read: if (isOwner(uid) && isActive()) || isAdmin();
+
+      allow create: if isOwner(uid) && isActive()
+        && isValidContact(request.resource.data, uid, contactId)
+        && request.resource.data.createdAt <= request.time
+        && request.resource.data.updatedAt == request.time;
+
+      // Identity fields are immutable; changing a phone number means deleting and re-creating.
+      allow update: if isOwner(uid) && isActive()
+        && isValidContact(request.resource.data, uid, contactId)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.source == resource.data.source
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if isOwner(uid) && isActive();
+    }
+
+    // History of a user's sync runs. Append-only.
+    match /users/{uid}/syncEvents/{eventId} {
+      allow read: if (isOwner(uid) && isActive()) || isAdmin();
+      allow create: if isOwner(uid) && isActive()
+        && request.resource.data.keys().hasOnly(['ownerId', 'success', 'count', 'at'])
+        && request.resource.data.ownerId == uid
+        && request.resource.data.success is bool
+        && request.resource.data.count is int && request.resource.data.count >= 0
+        && request.resource.data.at == request.time;
+      allow update, delete: if false;
+    }
+
+    // Cross-user queries for the admin dashboard. Read-only, admins only.
+    match /{path=**}/contacts/{contactId} {
+      allow read: if isAdmin();
+    }
+    match /{path=**}/syncEvents/{eventId} {
+      allow read: if isAdmin();
+    }
+
+    // Audit trail of admin actions. Admins append and read; nobody edits or deletes.
+    match /adminLogs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['actorId', 'actorName', 'action', 'targetId', 'targetName', 'at'])
+        && request.resource.data.actorId == request.auth.uid
+        && request.resource.data.targetId != request.auth.uid
+        && request.resource.data.action in ['MADE_ADMIN', 'MADE_USER', 'DISABLED', 'ENABLED']
+        && request.resource.data.at == request.time;
+      allow update, delete: if false;
+    }
+
+    // Username -> email lookup used for username login. Single-document `get` is public because
+    // the user is not signed in yet; `list` is denied so the collection cannot be enumerated.
+    match /usernames/{username} {
+      allow get: if true;
+      allow list: if false;
+
+      // Create-only: a claimed username can never be overwritten or released by a client.
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly(['uid', 'email'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email == request.auth.token.get('email', null)
+        && username == username.lower()
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.username == username;
+      allow update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older. Contacts are cached in local databases (Room and Firestore) and can be
+     re-downloaded, so they stay out of backups, along with the sync time that describes them. -->
+<full-backup-content>
+    <exclude domain="database" path="." />
+    <exclude domain="file" path="datastore/sync.preferences_pb" />
+</full-backup-content>
