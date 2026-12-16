@@ -13,9 +13,9 @@ I used Kotlin, Jetpack Compose and Firebase.
   <img src="docs/screenshots/register.png" width="200" alt="Register">
   <img src="docs/screenshots/dashboard.png" width="200" alt="Dashboard">
   <img src="docs/screenshots/contact-list.png" width="200" alt="Contact list">
-  <img src="docs/screenshots/contact-detail.png" width="200" alt="Contact details">
 </p>
 <p>
+  <img src="docs/screenshots/contact-detail.png" width="200" alt="Contact details">
   <img src="docs/screenshots/contact-add.png" width="200" alt="Add contact">
   <img src="docs/screenshots/sync.png" width="200" alt="Sync">
   <img src="docs/screenshots/profile.png" width="200" alt="Profile">
